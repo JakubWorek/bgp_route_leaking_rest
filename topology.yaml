@@ -1,0 +1,301 @@
+# =============================================================================
+#  CISCO MODELING LABS (CML 2.x) - TOPOLOGIA LABORATORYJNA
+#  Route leaking MP-BGP konfigurowany programowo (NX-API REST / DME)
+#  Autorzy: Jakub Worek, Dawid Zawiślak
+# =============================================================================
+#
+#  Plik pełni DWIE role:
+#    1) Definicja laboratorium do zaimportowania w CML
+#       (Dashboard -> Import -> wskaż ten plik).
+#    2) Źródło parametrów dla skryptu route_leaking.py
+#       (sekcja `lab_parameters` na samym dole - CML ją ignoruje przy imporcie).
+#
+#  ADRESACJA (oparta o sieć hosta Hyper-V "vEthernet (Default Switch)"):
+#    Host (Windows, tu działa skrypt) .... 172.18.64.1  /20  (brama domyślna)
+#    Nexus  mgmt0 ........................ 172.18.64.10 /20
+#    R1     Gi0/1 (mgmt) ................. 172.18.64.11 /20
+#    R2     Gi0/1 (mgmt) ................. 172.18.64.12 /20
+#
+#    VRF RED  : Nexus Eth1/1 10.1.1.1/30 <-> R1 Gi0/0 10.1.1.2/30 ; R1 Lo0 172.16.1.1/32
+#    VRF BLUE : Nexus Eth1/2 10.2.2.1/30 <-> R2 Gi0/0 10.2.2.2/30 ; R2 Lo0 172.16.2.1/32
+#
+#    RT/RD    : RED = 65000:1 , BLUE = 65000:2
+#               Domyślnie każdy VRF tylko EKSPORTUJE swój RT (brak przeciekania).
+#               Skrypt dodaje/usuwa IMPORT RT krzyżowo -> włącza/wyłącza leaking.
+# =============================================================================
+
+lab:
+  title: Route-Leaking-MP-BGP-RESTCONF
+  description: >-
+    Dwa VRF-y (RED, BLUE) terminowane na centralnym Nexus 9000v.
+    Route leaking w MP-BGP sterowany programowo przez NX-API REST (model DME).
+  notes: |
+    Domyślnie R1 (RED) i R2 (BLUE) NIE pingują się.
+    Po uruchomieniu route_leaking.py i włączeniu przeciekania - pingują się.
+
+    Parametry dla skryptu route_leaking.py są zaszyte w linii PARAMS poniżej
+    (JSON). Skrypt czyta je z tego pola 'notes'. Nie zmieniaj nazwy "PARAMS:".
+    PARAMS: {"nexus": {"host": "172.18.64.10", "username": "admin", "password": "cisco", "verify_tls": false}, "address_family": "ipv4-ucast", "vrfs": [{"name": "RED", "export_rt": "65000:1", "import_rt": "65000:2"}, {"name": "BLUE", "export_rt": "65000:2", "import_rt": "65000:1"}]}
+  version: 0.3.0
+
+nodes:
+  # --------------------------------------------------------------------- Nexus
+  - id: n0
+    label: N1-Nexus
+    node_definition: nxosv9000
+    x: 0
+    y: 0
+    tags: []
+    # image_definition celowo pominięte -> CML użyje obrazu dodanego ręcznie
+    # do node definition "nxosv9000" (qcow2 zaimportowany przez studenta).
+    configuration: |-
+      hostname N1
+      no password strength-check
+      username admin password 0 cisco role network-admin
+
+      feature bgp
+      feature nxapi
+      feature restconf
+
+      nxapi https port 443
+
+      vrf context management
+        ip route 0.0.0.0/0 172.18.64.1
+
+      interface mgmt0
+        vrf member management
+        ip address 172.18.64.10/20
+        no shutdown
+
+      route-map ALLOW permit 10
+
+      vrf context RED
+        rd 65000:1
+        ip route 172.16.1.1/32 10.1.1.2
+        address-family ipv4 unicast
+          route-target export 65000:1
+
+      vrf context BLUE
+        rd 65000:2
+        ip route 172.16.2.1/32 10.2.2.2
+        address-family ipv4 unicast
+          route-target export 65000:2
+
+      interface Ethernet1/1
+        no switchport
+        vrf member RED
+        ip address 10.1.1.1/30
+        no shutdown
+
+      interface Ethernet1/2
+        no switchport
+        vrf member BLUE
+        ip address 10.2.2.1/30
+        no shutdown
+
+      router bgp 65000
+        address-family ipv4 unicast
+        vrf RED
+          address-family ipv4 unicast
+            redistribute direct route-map ALLOW
+            redistribute static route-map ALLOW
+        vrf BLUE
+          address-family ipv4 unicast
+            redistribute direct route-map ALLOW
+            redistribute static route-map ALLOW
+
+      line vty
+    interfaces:
+      - id: i0
+        slot: 0
+        label: mgmt0
+        type: physical
+      - id: i1
+        slot: 1
+        label: Ethernet1/1
+        type: physical
+      - id: i2
+        slot: 2
+        label: Ethernet1/2
+        type: physical
+
+  # ------------------------------------------------------------------ Router 1
+  - id: n1
+    label: R1-RED
+    node_definition: iosv
+    x: -300
+    y: 200
+    tags: []
+    configuration: |-
+      hostname R1
+      no ip domain lookup
+      !
+      enable secret cisco
+      username cisco privilege 15 secret cisco
+      !
+      interface Loopback0
+       ip address 172.16.1.1 255.255.255.255
+      !
+      interface GigabitEthernet0/0
+       description --> N1 Eth1/1 (VRF RED)
+       ip address 10.1.1.2 255.255.255.252
+       no shutdown
+      !
+      interface GigabitEthernet0/1
+       description --> mgmt / Default Switch
+       ip address 172.18.64.11 255.255.240.0
+       no shutdown
+      !
+      ip route 0.0.0.0 0.0.0.0 10.1.1.1
+      !
+      line con 0
+       logging synchronous
+      line vty 0 4
+       login local
+       transport input telnet ssh
+      !
+      end
+    interfaces:
+      - id: i0
+        slot: 0
+        label: GigabitEthernet0/0
+        type: physical
+      - id: i1
+        slot: 1
+        label: GigabitEthernet0/1
+        type: physical
+
+  # ------------------------------------------------------------------ Router 2
+  - id: n2
+    label: R2-BLUE
+    node_definition: iosv
+    x: 300
+    y: 200
+    tags: []
+    configuration: |-
+      hostname R2
+      no ip domain lookup
+      !
+      enable secret cisco
+      username cisco privilege 15 secret cisco
+      !
+      interface Loopback0
+       ip address 172.16.2.1 255.255.255.255
+      !
+      interface GigabitEthernet0/0
+       description --> N1 Eth1/2 (VRF BLUE)
+       ip address 10.2.2.2 255.255.255.252
+       no shutdown
+      !
+      interface GigabitEthernet0/1
+       description --> mgmt / Default Switch
+       ip address 172.18.64.12 255.255.240.0
+       no shutdown
+      !
+      ip route 0.0.0.0 0.0.0.0 10.2.2.1
+      !
+      line con 0
+       logging synchronous
+      line vty 0 4
+       login local
+       transport input telnet ssh
+      !
+      end
+    interfaces:
+      - id: i0
+        slot: 0
+        label: GigabitEthernet0/0
+        type: physical
+      - id: i1
+        slot: 1
+        label: GigabitEthernet0/1
+        type: physical
+
+  # ------------------------------------------------------- Switch zarządzający
+  - id: n3
+    label: MGMT-SW
+    node_definition: unmanaged_switch
+    x: 0
+    y: 400
+    tags: []
+    interfaces:
+      - id: i0
+        slot: 0
+        label: port0
+        type: physical
+      - id: i1
+        slot: 1
+        label: port1
+        type: physical
+      - id: i2
+        slot: 2
+        label: port2
+        type: physical
+      - id: i3
+        slot: 3
+        label: port3
+        type: physical
+
+  # ----------------------------------------------------- External connector
+  # Tryb "System Bridge" -> mostkuje ruch do interfejsu VM CML, czyli na
+  # Hyper-V Default Switch (172.18.64.0/20). Dzięki temu host (172.18.64.1)
+  # widzi mgmt0 Nexusa (172.18.64.10) i może wykonać wywołania REST.
+  - id: n4
+    label: ext-host
+    node_definition: external_connector
+    configuration: System Bridge
+    x: 0
+    y: 560
+    tags: []
+    interfaces:
+      - id: i0
+        slot: 0
+        label: port
+        type: physical
+
+links:
+  # data-plane RED:  Nexus Eth1/1  <-> R1 Gi0/0
+  - id: l0
+    n1: n0
+    i1: i1
+    n2: n1
+    i2: i0
+  # data-plane BLUE: Nexus Eth1/2  <-> R2 Gi0/0
+  - id: l1
+    n1: n0
+    i1: i2
+    n2: n2
+    i2: i0
+  # mgmt: switch <-> Nexus mgmt0
+  - id: l2
+    n1: n3
+    i1: i1
+    n2: n0
+    i2: i0
+  # mgmt: switch <-> R1 Gi0/1
+  - id: l3
+    n1: n3
+    i1: i2
+    n2: n1
+    i2: i1
+  # mgmt: switch <-> R2 Gi0/1
+  - id: l4
+    n1: n3
+    i1: i3
+    n2: n2
+    i2: i1
+  # mgmt: switch <-> external connector (host)
+  - id: l5
+    n1: n3
+    i1: i0
+    n2: n4
+    i2: i0
+
+annotations: []
+
+# =============================================================================
+#  PARAMETRY SKRYPTU route_leaking.py
+#  CML nie pozwala na dodatkowe klucze najwyższego poziomu, dlatego parametry
+#  są zaszyte w polu lab.notes (linia "PARAMS: { ...JSON... }") na górze pliku.
+#  Tam je edytuj, jeśli zmienisz adres mgmt Nexusa, RT itp.
+# =============================================================================

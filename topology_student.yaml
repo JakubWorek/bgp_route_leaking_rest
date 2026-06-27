@@ -1,0 +1,329 @@
+# =============================================================================
+#  ZADANIE SAMODZIELNE - TOPOLOGIA Z TRZEMA VRF (SZKIELET DO UZUPEŁNIENIA)
+#  Autorzy: Jakub Worek, Dawid Zawiślak
+# =============================================================================
+#
+#  Masz gotowe VRF RED i VRF BLUE (jak w topology.yaml). Twoim zadaniem jest
+#  DOŁOŻYĆ trzeci router R3 w nowym VRF GREEN i skonfigurować PEŁNĄ SIATKĘ
+#  przeciekania tras (RED <-> BLUE <-> GREEN), tak aby R1, R2 i R3 pingowały się.
+#
+#  Szukaj znaczników:   === TU DODAJ ===   (w configach urządzeń jako '!')
+#                       # === TU DODAJ === (w strukturze YAML)
+#
+#  Rozwiązanie wzorcowe: topology_full.yaml (zajrzyj dopiero po próbie!).
+#
+#  PLAN ADRESACJI DLA GREEN (trzymaj się go):
+#    Nexus Eth1/3 10.3.3.1/30  <->  R3 Gi0/0 10.3.3.2/30
+#    R3 Lo0  172.16.3.1/32
+#    R3 Gi0/1 (mgmt) 172.18.64.13/20
+#    VRF GREEN: rd 65000:3, route-target export 65000:3
+# =============================================================================
+
+lab:
+  title: Route-Leaking-MP-BGP-3VRF-STUDENT
+  description: >-
+    Szkielet: RED i BLUE gotowe. Dołóż VRF GREEN (R3) i pełną siatkę leakingu.
+  notes: |
+    Zadanie: dodać R3/GREEN i skonfigurować przeciekanie RED<->BLUE<->GREEN.
+
+    # === TU DODAJ (PARAMS) ===
+    # W linii PARAMS poniżej:
+    #   1) dopisz VRF GREEN: {"name": "GREEN", "export_rt": "65000:3", "import_rts": ["65000:1", "65000:2"]}
+    #   2) rozszerz "import_rts" w RED o "65000:3"  oraz w BLUE o "65000:3"
+    #      (pełna siatka: każdy VRF importuje RT dwóch pozostałych).
+    PARAMS: {"nexus": {"host": "172.18.64.10", "username": "admin", "password": "cisco", "verify_tls": false}, "address_family": "ipv4-ucast", "vrfs": [{"name": "RED", "export_rt": "65000:1", "import_rts": ["65000:2"]}, {"name": "BLUE", "export_rt": "65000:2", "import_rts": ["65000:1"]}]}
+  version: 0.3.0
+
+nodes:
+  # --------------------------------------------------------------------- Nexus
+  - id: n0
+    label: N1-Nexus
+    node_definition: nxosv9000
+    x: 0
+    y: 0
+    tags: []
+    configuration: |-
+      hostname N1
+      no password strength-check
+      username admin password 0 cisco role network-admin
+
+      feature bgp
+      feature nxapi
+      feature restconf
+
+      nxapi https port 443
+
+      vrf context management
+        ip route 0.0.0.0/0 172.18.64.1
+
+      interface mgmt0
+        vrf member management
+        ip address 172.18.64.10/20
+        no shutdown
+
+      route-map ALLOW permit 10
+
+      vrf context RED
+        rd 65000:1
+        ip route 172.16.1.1/32 10.1.1.2
+        address-family ipv4 unicast
+          route-target export 65000:1
+
+      vrf context BLUE
+        rd 65000:2
+        ip route 172.16.2.1/32 10.2.2.2
+        address-family ipv4 unicast
+          route-target export 65000:2
+
+      ! === TU DODAJ: vrf context GREEN ===
+      ! vrf context GREEN
+      !   rd 65000:3
+      !   ip route 172.16.3.1/32 10.3.3.2
+      !   address-family ipv4 unicast
+      !     route-target export 65000:3
+
+      interface Ethernet1/1
+        no switchport
+        vrf member RED
+        ip address 10.1.1.1/30
+        no shutdown
+
+      interface Ethernet1/2
+        no switchport
+        vrf member BLUE
+        ip address 10.2.2.1/30
+        no shutdown
+
+      ! === TU DODAJ: interface Ethernet1/3 (VRF GREEN) ===
+      ! interface Ethernet1/3
+      !   no switchport
+      !   vrf member GREEN
+      !   ip address 10.3.3.1/30
+      !   no shutdown
+
+      router bgp 65000
+        address-family ipv4 unicast
+        vrf RED
+          address-family ipv4 unicast
+            redistribute direct route-map ALLOW
+            redistribute static route-map ALLOW
+        vrf BLUE
+          address-family ipv4 unicast
+            redistribute direct route-map ALLOW
+            redistribute static route-map ALLOW
+        ! === TU DODAJ: pod 'router bgp 65000' blok 'vrf GREEN' ===
+        ! vrf GREEN
+        !   address-family ipv4 unicast
+        !     redistribute direct route-map ALLOW
+        !     redistribute static route-map ALLOW
+
+      line vty
+    interfaces:
+      - id: i0
+        slot: 0
+        label: mgmt0
+        type: physical
+      - id: i1
+        slot: 1
+        label: Ethernet1/1
+        type: physical
+      - id: i2
+        slot: 2
+        label: Ethernet1/2
+        type: physical
+      # === TU DODAJ: interfejs i3 (slot 3, label Ethernet1/3) dla łącza do R3 ===
+
+  # ------------------------------------------------------------------ Router 1
+  - id: n1
+    label: R1-RED
+    node_definition: iosv
+    x: -400
+    y: 200
+    tags: []
+    configuration: |-
+      hostname R1
+      no ip domain lookup
+      !
+      enable secret cisco
+      username cisco privilege 15 secret cisco
+      !
+      interface Loopback0
+       ip address 172.16.1.1 255.255.255.255
+      !
+      interface GigabitEthernet0/0
+       description --> N1 Eth1/1 (VRF RED)
+       ip address 10.1.1.2 255.255.255.252
+       no shutdown
+      !
+      interface GigabitEthernet0/1
+       description --> mgmt / Default Switch
+       ip address 172.18.64.11 255.255.240.0
+       no shutdown
+      !
+      ip route 0.0.0.0 0.0.0.0 10.1.1.1
+      !
+      line con 0
+       logging synchronous
+      line vty 0 4
+       login local
+       transport input telnet ssh
+      !
+      end
+    interfaces:
+      - id: i0
+        slot: 0
+        label: GigabitEthernet0/0
+        type: physical
+      - id: i1
+        slot: 1
+        label: GigabitEthernet0/1
+        type: physical
+
+  # ------------------------------------------------------------------ Router 2
+  - id: n2
+    label: R2-BLUE
+    node_definition: iosv
+    x: 0
+    y: 200
+    tags: []
+    configuration: |-
+      hostname R2
+      no ip domain lookup
+      !
+      enable secret cisco
+      username cisco privilege 15 secret cisco
+      !
+      interface Loopback0
+       ip address 172.16.2.1 255.255.255.255
+      !
+      interface GigabitEthernet0/0
+       description --> N1 Eth1/2 (VRF BLUE)
+       ip address 10.2.2.2 255.255.255.252
+       no shutdown
+      !
+      interface GigabitEthernet0/1
+       description --> mgmt / Default Switch
+       ip address 172.18.64.12 255.255.240.0
+       no shutdown
+      !
+      ip route 0.0.0.0 0.0.0.0 10.2.2.1
+      !
+      line con 0
+       logging synchronous
+      line vty 0 4
+       login local
+       transport input telnet ssh
+      !
+      end
+    interfaces:
+      - id: i0
+        slot: 0
+        label: GigabitEthernet0/0
+        type: physical
+      - id: i1
+        slot: 1
+        label: GigabitEthernet0/1
+        type: physical
+
+  # ============================================================================
+  # === TU DODAJ: cały węzeł R3-GREEN (node_definition: iosv) ===
+  #   - id: n5, label: R3-GREEN
+  #   - configuration: jak R1/R2, ale:
+  #       Loopback0      172.16.3.1/255.255.255.255
+  #       Gi0/0          10.3.3.2/255.255.255.252   (do Nexus Eth1/3, VRF GREEN)
+  #       Gi0/1          172.18.64.13/255.255.240.0 (mgmt)
+  #       ip route 0.0.0.0 0.0.0.0 10.3.3.1
+  #   - interfaces: i0 (Gi0/0, slot 0), i1 (Gi0/1, slot 1)
+  # ============================================================================
+
+  # ------------------------------------------------------- Switch zarządzający
+  - id: n3
+    label: MGMT-SW
+    node_definition: unmanaged_switch
+    x: 0
+    y: 400
+    tags: []
+    interfaces:
+      - id: i0
+        slot: 0
+        label: port0
+        type: physical
+      - id: i1
+        slot: 1
+        label: port1
+        type: physical
+      - id: i2
+        slot: 2
+        label: port2
+        type: physical
+      - id: i3
+        slot: 3
+        label: port3
+        type: physical
+      # === TU DODAJ: port4 (id i4, slot 4) dla łącza mgmt do R3 ===
+
+  # ----------------------------------------------------- External connector
+  - id: n4
+    label: ext-host
+    node_definition: external_connector
+    configuration: System Bridge
+    x: 0
+    y: 560
+    tags: []
+    interfaces:
+      - id: i0
+        slot: 0
+        label: port
+        type: physical
+
+links:
+  # data-plane RED:   Nexus Eth1/1 <-> R1 Gi0/0
+  - id: l0
+    n1: n0
+    i1: i1
+    n2: n1
+    i2: i0
+  # data-plane BLUE:  Nexus Eth1/2 <-> R2 Gi0/0
+  - id: l1
+    n1: n0
+    i1: i2
+    n2: n2
+    i2: i0
+  # === TU DODAJ: data-plane GREEN  (Nexus i3/Eth1/3  <->  R3 n5 i0/Gi0/0) ===
+  # - id: l2
+  #   n1: n0
+  #   i1: i3
+  #   n2: n5
+  #   i2: i0
+  # mgmt: switch <-> Nexus mgmt0
+  - id: l3
+    n1: n3
+    i1: i1
+    n2: n0
+    i2: i0
+  # mgmt: switch <-> R1 Gi0/1
+  - id: l4
+    n1: n3
+    i1: i2
+    n2: n1
+    i2: i1
+  # mgmt: switch <-> R2 Gi0/1
+  - id: l5
+    n1: n3
+    i1: i3
+    n2: n2
+    i2: i1
+  # === TU DODAJ: mgmt GREEN  (switch n3 i4  <->  R3 n5 i1/Gi0/1) ===
+  # - id: l6
+  #   n1: n3
+  #   i1: i4
+  #   n2: n5
+  #   i2: i1
+  # mgmt: switch <-> external connector (host)
+  - id: l7
+    n1: n3
+    i1: i0
+    n2: n4
+    i2: i0
+
+annotations: []
